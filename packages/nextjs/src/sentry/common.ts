@@ -53,17 +53,54 @@ function shouldExceptionBeIgnored(exception: Exception) {
  * Note: the Sentry SDK fills in `filename` in the browser, not `abs_path`.
  */
 function isThrownByScriptWithoutUrl(exception: Exception) {
+    return findThrowingFrame(exception)?.filename === '<anonymous>';
+}
+
+/**
+ * The OneTrust script. The Sentry SDK replaces the domain of every script URL with `app://`
+ * before `beforeSend`, so the file name is matched, not `cdn.cookielaw.org`.
+ */
+const ONETRUST_BANNER_SCRIPT = /\/otBannerSdk\.js(?:$|[?#])/;
+
+/** How Chrome, Safari and Firefox report reading `target` from an event that is `undefined`. */
+const EVENT_TARGET_OF_UNDEFINED =
+    /^(?:Cannot read properties of undefined \(reading 'target'\)|undefined is not an object \(evaluating '[\w$]+\.target'\)|can't access property "target", [\w$]+ is undefined)$/;
+
+/**
+ * In the OneTrust cookie settings panel, the "List of cookies" and "IAB vendors" links
+ * wait a moment after a click, then read `event.target`. A real click always passes the event.
+ * Automated security scanners call these handlers without an event, so the delayed code throws.
+ * See DEV-25110 and Sentry issue THEMES-NEXTJS-68D.
+ *
+ * Only this error is dropped. Other errors from the OneTrust script are still reported, because
+ * our OneTrust integration can cause them (for example the banner loop in DEV-24553).
+ */
+function isOneTrustLinkCalledWithoutEvent(exception: Exception) {
+    if (exception.type !== 'TypeError' || !EVENT_TARGET_OF_UNDEFINED.test(exception.value ?? '')) {
+        return false;
+    }
+
+    const filename = findThrowingFrame(exception)?.filename;
+
+    return filename !== undefined && ONETRUST_BANNER_SCRIPT.test(filename);
+}
+
+/**
+ * Returns the frame where the error was thrown. Frames without a line number are browser
+ * built-in functions, such as `Array.map`, and are skipped.
+ */
+function findThrowingFrame(exception: Exception): StackFrame | undefined {
     const frames = exception.stacktrace?.frames ?? [];
 
     // Sentry lists frames from the outermost call to the frame where the error was thrown.
     for (let index = frames.length - 1; index >= 0; index -= 1) {
         const frame = frames[index];
         if (typeof frame.lineno === 'number') {
-            return frame.filename === '<anonymous>';
+            return frame;
         }
     }
 
-    return false;
+    return undefined;
 }
 
 interface Options {
@@ -109,6 +146,10 @@ export function buildSentryConfig(
                 exceptions?.length &&
                 exceptions.every(isThrownByScriptWithoutUrl)
             ) {
+                return null;
+            }
+
+            if (exceptions?.length && exceptions.every(isOneTrustLinkCalledWithoutEvent)) {
                 return null;
             }
 
