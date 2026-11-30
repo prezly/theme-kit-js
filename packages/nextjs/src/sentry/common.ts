@@ -41,9 +41,43 @@ function shouldExceptionBeIgnored(exception: Exception) {
     return false;
 }
 
+/**
+ * Some browsers add their own scripts to the page, for example Samsung Internet on TVs,
+ * Seznam and Baidu. These scripts have no URL, so Chrome-based browsers report them as
+ * `<anonymous>`, with a line and column number. Errors thrown there do not come from theme code.
+ *
+ * Chrome also reports its built-in functions, such as `Array.map` or `JSON.parse`, as
+ * `<anonymous>`, but without a line number. A theme error can pass through these functions,
+ * so frames without a line number are skipped and only the frame where the error was thrown is checked.
+ *
+ * Note: the Sentry SDK fills in `filename` in the browser, not `abs_path`.
+ */
+function isThrownByScriptWithoutUrl(exception: Exception) {
+    const frames = exception.stacktrace?.frames ?? [];
+
+    // Sentry lists frames from the outermost call to the frame where the error was thrown.
+    for (let index = frames.length - 1; index >= 0; index -= 1) {
+        const frame = frames[index];
+        if (typeof frame.lineno === 'number') {
+            return frame.filename === '<anonymous>';
+        }
+    }
+
+    return false;
+}
+
+interface Options {
+    /**
+     * Drop errors thrown by scripts that the browser added to the page.
+     * Only for the browser: on the server, `<anonymous>` frames with a line number come from `eval()` code.
+     */
+    ignoreScriptsWithoutUrl?: boolean;
+}
+
 export function buildSentryConfig(
     dsn: string,
     themeName: string | null,
+    { ignoreScriptsWithoutUrl = false }: Options = {},
 ): Parameters<typeof init>[0] {
     return {
         dsn,
@@ -64,7 +98,17 @@ export function buildSentryConfig(
         ],
 
         beforeSend: (event) => {
-            if (event.exception?.values?.every(shouldExceptionBeIgnored)) {
+            const exceptions = event.exception?.values;
+
+            if (exceptions?.every(shouldExceptionBeIgnored)) {
+                return null;
+            }
+
+            if (
+                ignoreScriptsWithoutUrl &&
+                exceptions?.length &&
+                exceptions.every(isThrownByScriptWithoutUrl)
+            ) {
                 return null;
             }
 
