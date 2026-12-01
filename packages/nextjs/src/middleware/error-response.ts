@@ -12,8 +12,13 @@ export interface Options {
      *
      * Report the error here, for example with `Sentry.captureException()`. The error does not
      * reach Next.js, so Next.js and the Sentry middleware wrapper do not report it.
+     *
+     * The response does not wait for an async report, and a failed report is ignored.
      */
-    onError?(error: unknown, context: { request: NextRequest; status: ErrorStatus }): void;
+    onError?(
+        error: unknown,
+        context: { request: NextRequest; status: ErrorStatus },
+    ): void | Promise<void>;
 }
 
 type Middleware<Rest extends unknown[], Result> = (
@@ -45,10 +50,12 @@ export function withErrorResponse<Rest extends unknown[], Result>(
         } catch (error) {
             const status: ErrorStatus = isUpstreamUnavailable(error) ? 503 : 500;
 
+            // A failure to report the error must not replace the error response. During an
+            // outage, the reporter can be slow too, so the response does not wait for it.
             try {
-                onError?.(error, { request, status });
+                Promise.resolve(onError?.(error, { request, status })).catch(() => {});
             } catch {
-                // A failure to report the error must not replace the error response.
+                // The reporter threw synchronously.
             }
 
             return createErrorResponse(status);

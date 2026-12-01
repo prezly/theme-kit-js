@@ -81,6 +81,34 @@ describe('withErrorResponse', () => {
         expect(response.status).toBe(503);
     });
 
+    it('catches a failed async error report', async () => {
+        const unhandled = jest.fn();
+        process.on('unhandledRejection', unhandled);
+        try {
+            const onError = jest.fn(async () => {
+                throw new Error('Sentry is down too');
+            });
+
+            const response = await withErrorResponse(failing(apiError(503)), { onError })(
+                request(),
+            );
+            await new Promise((resolve) => setTimeout(resolve, 10));
+
+            expect(response.status).toBe(503);
+            expect(unhandled).not.toHaveBeenCalled();
+        } finally {
+            process.off('unhandledRejection', unhandled);
+        }
+    });
+
+    it('does not wait for an async error report', async () => {
+        const onError = jest.fn(() => new Promise<void>(() => {}));
+
+        await expect(
+            withErrorResponse(failing(apiError(503)), { onError })(request()),
+        ).resolves.toHaveProperty('status', 503);
+    });
+
     it('catches errors that the middleware throws synchronously', async () => {
         const middleware = withErrorResponse((_request: NextRequest): NextResponse => {
             throw apiError(504);
