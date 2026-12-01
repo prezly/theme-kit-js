@@ -265,4 +265,95 @@ describe('buildSentryServerConfig', () => {
             expect(urlOf(send(config, event))).toBe('https://press.example.com/some-story');
         });
     });
+
+    // Security scanners put attack values in the header that Next.js uses for page navigation,
+    // and Next.js throws when it cannot read them (DEV-25120).
+    describe('router state headers that a browser never sends', () => {
+        const config = buildSentryServerConfig(DSN, 'bea-next') as Config;
+        const UNPARSEABLE_ROUTER_STATE =
+            'The router state header was sent but could not be parsed.';
+
+        // The tree of `/de/media`, encoded as the Next.js code in the browser sends it.
+        const BROWSER_ROUTER_STATE = encodeURIComponent(
+            JSON.stringify([
+                '',
+                {
+                    children: [
+                        ['localeCode', 'de', 'd'],
+                        { children: ['media', { children: ['__PAGE__', {}, null, null] }] },
+                        null,
+                        null,
+                    ],
+                },
+                null,
+                null,
+                true,
+            ]),
+        );
+
+        function routerStateError(
+            headers: Record<string, string> | undefined,
+            message = UNPARSEABLE_ROUTER_STATE,
+        ): Event {
+            return {
+                ...error(message, [THEME_CODE], 'Error'),
+                request: { url: 'https://pressroom.mariejo.com/de/media', headers },
+            };
+        }
+
+        it.each([
+            // From a real event in Sentry issue THEMES-NEXTJS-AMW.
+            ['an SQL test value', '(select 198766*667891)'],
+            ['plain text', 'abc'],
+            ['an object', '%7B%7D'],
+            ['an array of numbers', '%5B1%5D'],
+        ])('drops the error when the header is %s', (_name, value) => {
+            const event = routerStateError({ 'next-router-state-tree': value });
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it('finds the header in any letter case', () => {
+            const event = routerStateError({ 'Next-Router-State-Tree': '(select 198766*667891)' });
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it.each([
+            ['a cut-off header from a browser', BROWSER_ROUTER_STATE.slice(0, 40)],
+            [
+                'a header that a proxy decoded and cut off',
+                decodeURIComponent(BROWSER_ROUTER_STATE).slice(0, 40),
+            ],
+            // From a real event in Sentry issue THEMES-NEXTJS-AMW. A scanner made this tree, but it
+            // cannot be told apart from a broken header of a real visitor.
+            [
+                'a page tree that Next.js cannot read',
+                '%5B%22%22%2C%7B%22children%22%3A%5B%22(locale)%22%5D%7D%5D',
+            ],
+        ])('keeps the error for %s', (_name, value) => {
+            const event = routerStateError({ 'next-router-state-tree': value });
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it.each([
+            ['the header is empty', { 'next-router-state-tree': '' }],
+            ['there is no header', {}],
+            ['the event has no headers', undefined],
+        ])('keeps the error when %s', (_name, headers) => {
+            const event = routerStateError(headers);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps other errors of requests with a scanner value in the header', () => {
+            const event = routerStateError(
+                { 'next-router-state-tree': '(select 198766*667891)' },
+                'API Error (503): Service Unavailable',
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+    });
 });

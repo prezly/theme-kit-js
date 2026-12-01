@@ -85,6 +85,36 @@ function isOneTrustLinkCalledWithoutEvent(exception: Exception) {
     return filename !== undefined && ONETRUST_BANNER_SCRIPT.test(filename);
 }
 
+/** What Next.js throws when it cannot read the `Next-Router-State-Tree` header of a request. */
+const UNPARSEABLE_ROUTER_STATE = 'The router state header was sent but could not be parsed.';
+
+/**
+ * When a visitor clicks a link, the Next.js code in the browser sends the tree of the current page
+ * in the `Next-Router-State-Tree` header, as `encodeURIComponent(JSON.stringify(tree))`. The tree is
+ * always an array that starts with a segment name, so the header always starts with `%5B%22` (`["`).
+ * The second form is the same header after a proxy decodes it.
+ */
+const ROUTER_STATE_START = /^(?:%5B%22|\[")/i;
+
+/**
+ * Security scanners put attack values in every request header, for example
+ * `(select 198766*667891)`. Next.js cannot read the value, so it throws.
+ * See DEV-25120 and Sentry issue THEMES-NEXTJS-AMW.
+ *
+ * Only values that the Next.js code in a browser can never send are dropped. A value that starts
+ * like a page tree is still reported, even when it is broken, because a proxy that cuts the header
+ * or a browser tab from an older deploy can cause that error for real visitors.
+ */
+function isRouterStateFromScanner(exception: Exception, event: Event) {
+    if (exception.type !== 'Error' || exception.value !== UNPARSEABLE_ROUTER_STATE) {
+        return false;
+    }
+
+    const routerState = headerValue(event.request?.headers, 'next-router-state-tree')?.trim();
+
+    return Boolean(routerState) && !ROUTER_STATE_START.test(routerState ?? '');
+}
+
 /**
  * Returns the frame where the error was thrown. Frames without a line number are browser
  * built-in functions, such as `Array.map`, and are skipped.
@@ -152,10 +182,16 @@ function restorePublicRequestUrl(event: Event): void {
     request.url = publicUrl.toString();
 }
 
+/** The value of a request header. The name must be in lower case. */
+function headerValue(headers: Record<string, string> | undefined, name: string) {
+    const key = headers && Object.keys(headers).find((header) => header.toLowerCase() === name);
+
+    return key ? headers[key] : undefined;
+}
+
 /** The first value of a request header. Proxies join repeated values with commas. */
 function firstHeaderValue(headers: Record<string, string> | undefined, name: string) {
-    const key = headers && Object.keys(headers).find((header) => header.toLowerCase() === name);
-    const value = key ? headers[key]?.split(',')[0]?.trim() : undefined;
+    const value = headerValue(headers, name)?.split(',')[0]?.trim();
 
     return value || undefined;
 }
@@ -209,6 +245,13 @@ export function buildSentryConfig(
             }
 
             if (exceptions?.length && exceptions.every(isOneTrustLinkCalledWithoutEvent)) {
+                return null;
+            }
+
+            if (
+                exceptions?.length &&
+                exceptions.every((exception) => isRouterStateFromScanner(exception, event))
+            ) {
                 return null;
             }
 
