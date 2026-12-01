@@ -1,6 +1,6 @@
 {
     "name": "@prezly/theme-kit-intl",
-    "version": "10.16.3",
+    "version": "10.17.0",
     "description": "Translations for Prezly themes",
     "type": "module",
     "main": "build/index.mjs",
