@@ -198,4 +198,71 @@ describe('buildSentryServerConfig', () => {
 
         expect(send(config, event)).toBe(event);
     });
+
+    // Next.js runs the middleware with an internal localhost URL, and the Sentry "localhost"
+    // inbound filter drops events with such a URL (DEV-25119).
+    describe('middleware events with the internal Next.js URL', () => {
+        const config = buildSentryServerConfig(DSN, 'bea-next') as Config;
+
+        function middlewareError(url: string, headers: Record<string, string>): Event {
+            return {
+                ...error('API Error (503): Service Unavailable', [THEME_CODE], 'Error'),
+                request: { url, headers },
+            };
+        }
+
+        function urlOf(event: ReturnType<typeof send>) {
+            return (event as Event | null)?.request?.url;
+        }
+
+        it('restores the public URL from the Host header', () => {
+            const event = middlewareError('http://localhost:3000/some-story?utm_source=mail', {
+                host: 'pers.antwerpen.be',
+            });
+
+            expect(urlOf(send(config, event))).toBe(
+                'https://pers.antwerpen.be/some-story?utm_source=mail',
+            );
+        });
+
+        it('prefers the X-Forwarded-Host header', () => {
+            const event = middlewareError('http://127.0.0.1:3000/some-story', {
+                Host: 'theme-nextjs-bea:3000',
+                'X-Forwarded-Host': 'press.example.com, proxy.internal',
+            });
+
+            expect(urlOf(send(config, event))).toBe('https://press.example.com/some-story');
+        });
+
+        it('uses http when the proxy says that the visitor used http', () => {
+            const event = middlewareError('http://localhost:3000/some-story', {
+                host: 'press.example.com',
+                'x-forwarded-proto': 'http',
+            });
+
+            expect(urlOf(send(config, event))).toBe('http://press.example.com/some-story');
+        });
+
+        it('keeps the URL when the theme runs on localhost', () => {
+            const event = middlewareError('http://localhost:3000/some-story', {
+                host: 'localhost:3000',
+            });
+
+            expect(urlOf(send(config, event))).toBe('http://localhost:3000/some-story');
+        });
+
+        it('keeps the URL when there is no Host header', () => {
+            const event = middlewareError('http://localhost:3000/some-story', {});
+
+            expect(urlOf(send(config, event))).toBe('http://localhost:3000/some-story');
+        });
+
+        it('keeps public URLs', () => {
+            const event = middlewareError('https://press.example.com/some-story', {
+                host: 'other.example.com',
+            });
+
+            expect(urlOf(send(config, event))).toBe('https://press.example.com/some-story');
+        });
+    });
 });

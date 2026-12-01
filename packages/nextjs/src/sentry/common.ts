@@ -1,4 +1,4 @@
-import type { Exception, init, StackFrame } from '@sentry/nextjs';
+import type { Event, Exception, init, StackFrame } from '@sentry/nextjs';
 
 const IGNORED_EVENT_CULPRITS = [
     // This usually means that something happened outside of application code.
@@ -103,6 +103,63 @@ function findThrowingFrame(exception: Exception): StackFrame | undefined {
     return undefined;
 }
 
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0']);
+
+/**
+ * Next.js runs the middleware with its own internal URL, for example
+ * `http://localhost:3000/some-story`, not the URL that the visitor opened. The "localhost" inbound
+ * filter in Sentry drops events with this URL, so Sentry did not show any middleware error
+ * (DEV-25119). Rebuild the public URL from the `X-Forwarded-Host` or `Host` request header.
+ *
+ * Events from a theme that runs on localhost (local development) keep their URL.
+ */
+function restorePublicRequestUrl(event: Event): void {
+    const request = event.request;
+    if (!request?.url) {
+        return;
+    }
+
+    let url: URL;
+    try {
+        url = new URL(request.url);
+    } catch {
+        return;
+    }
+    if (!LOCAL_HOSTNAMES.has(url.hostname)) {
+        return;
+    }
+
+    const host =
+        firstHeaderValue(request.headers, 'x-forwarded-host') ??
+        firstHeaderValue(request.headers, 'host');
+    if (!host) {
+        return;
+    }
+
+    let publicUrl: URL;
+    try {
+        publicUrl = new URL(`${url.pathname}${url.search}`, `https://${host}`);
+    } catch {
+        return;
+    }
+    if (LOCAL_HOSTNAMES.has(publicUrl.hostname)) {
+        return;
+    }
+    if (firstHeaderValue(request.headers, 'x-forwarded-proto') === 'http') {
+        publicUrl.protocol = 'http:';
+    }
+
+    request.url = publicUrl.toString();
+}
+
+/** The first value of a request header. Proxies join repeated values with commas. */
+function firstHeaderValue(headers: Record<string, string> | undefined, name: string) {
+    const key = headers && Object.keys(headers).find((header) => header.toLowerCase() === name);
+    const value = key ? headers[key]?.split(',')[0]?.trim() : undefined;
+
+    return value || undefined;
+}
+
 interface Options {
     /**
      * Drop errors thrown by scripts that the browser added to the page.
@@ -135,6 +192,8 @@ export function buildSentryConfig(
         ],
 
         beforeSend: (event) => {
+            restorePublicRequestUrl(event);
+
             const exceptions = event.exception?.values;
 
             if (exceptions?.every(shouldExceptionBeIgnored)) {
