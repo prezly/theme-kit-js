@@ -45,6 +45,15 @@ function oneTrust(version: string, colno: number): StackFrame {
 
 const EVENT_TARGET_OF_UNDEFINED = "Cannot read properties of undefined (reading 'target')";
 
+const PAGE_URL = 'app:///en/lounge-story';
+
+// An inline script in the HTML of the page. The Sentry SDK reports it with the URL of the page.
+function inlineScript(lineno: number, colno: number, name?: string): StackFrame {
+    return { filename: PAGE_URL, function: name, lineno, colno, in_app: true };
+}
+
+const PARENT_NODE_OF_NULL = "Cannot read properties of null (reading 'parentNode')";
+
 function error(message: string, frames?: StackFrame[], type = 'TypeError'): Event {
     return {
         exception: {
@@ -185,6 +194,63 @@ describe('buildSentryClientConfig', () => {
             ['the same message with another type', 'Error', EVENT_TARGET_OF_UNDEFINED],
         ])('keeps other OneTrust errors: %s', (_case, type, message) => {
             const event = error(message, [SENTRY_WRAPPER, oneTrust('202609.1.0', 100)], type);
+
+            expect(send(config, event)).toBe(event);
+        });
+    });
+
+    describe('React streaming script that finds no placeholder', () => {
+        // Frames from real events in Sentry issue THEMES-NEXTJS-9ZF.
+        const REACT_REVEAL = inlineScript(43, 147437, '$RS');
+        const REVEAL_CALL = inlineScript(43, 147764);
+
+        it('drops the error thrown by the `$RS` function of React', () => {
+            const event = error(PARENT_NODE_OF_NULL, [REVEAL_CALL, REACT_REVEAL]);
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it.each([
+            ['Safari', "null is not an object (evaluating 'a.parentNode')"],
+            ['Firefox', 'can\'t access property "parentNode", b is null'],
+        ])('drops the same error as %s reports it', (_browser, message) => {
+            const event = error(message, [REVEAL_CALL, REACT_REVEAL]);
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it('keeps the same error when theme code throws it', () => {
+            const event = error(PARENT_NODE_OF_NULL, [SENTRY_WRAPPER, THEME_CODE]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the same error when another inline script throws it', () => {
+            const event = error(PARENT_NODE_OF_NULL, [inlineScript(12, 80)]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the same error when theme code called by `$RS` throws it', () => {
+            const event = error(PARENT_NODE_OF_NULL, [REVEAL_CALL, REACT_REVEAL, THEME_CODE]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it.each([
+            [
+                'another property',
+                'TypeError',
+                "Cannot read properties of null (reading 'firstChild')",
+            ],
+            [
+                '`parentNode` of undefined',
+                'TypeError',
+                "Cannot read properties of undefined (reading 'parentNode')",
+            ],
+            ['the same message with another type', 'Error', PARENT_NODE_OF_NULL],
+        ])('keeps other errors from `$RS`: %s', (_case, type, message) => {
+            const event = error(message, [REVEAL_CALL, REACT_REVEAL], type);
 
             expect(send(config, event)).toBe(event);
         });

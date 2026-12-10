@@ -85,6 +85,35 @@ function isOneTrustLinkCalledWithoutEvent(exception: Exception) {
     return filename !== undefined && ONETRUST_BANNER_SCRIPT.test(filename);
 }
 
+/**
+ * The function that React adds to the page to move late content into its place.
+ * It is part of the HTML of the page, not of a theme script.
+ */
+const REACT_STREAMING_REVEAL_FUNCTION = '$RS';
+
+/** How Chrome, Safari and Firefox report reading `parentNode` from an element that is `null`. */
+const PARENT_NODE_OF_NULL =
+    /^(?:Cannot read properties of null \(reading 'parentNode'\)|null is not an object \(evaluating '[\w$]+\.parentNode'\)|can't access property "parentNode", [\w$]+ is null)$/;
+
+/**
+ * React sends some parts of a page later than the rest, for example the hreflang links and
+ * social tags, and moves them into a placeholder with its `$RS` function. When a hydration error
+ * makes React render the page again, the placeholders are gone, so `$RS` throws once for each
+ * late part. The visitor sees the same page either way.
+ * See Sentry issue THEMES-NEXTJS-9ZF.
+ *
+ * The stack frame is the URL of the page, so Sentry opens a new issue for every page.
+ *
+ * Only the error thrown by `$RS` itself is dropped. The same error from theme code is still reported.
+ */
+function isReactStreamingRevealWithoutPlaceholder(exception: Exception) {
+    if (exception.type !== 'TypeError' || !PARENT_NODE_OF_NULL.test(exception.value ?? '')) {
+        return false;
+    }
+
+    return findThrowingFrame(exception)?.function === REACT_STREAMING_REVEAL_FUNCTION;
+}
+
 /** What Next.js throws when it cannot read the `Next-Router-State-Tree` header of a request. */
 const UNPARSEABLE_ROUTER_STATE = 'The router state header was sent but could not be parsed.';
 
@@ -245,6 +274,10 @@ export function buildSentryConfig(
             }
 
             if (exceptions?.length && exceptions.every(isOneTrustLinkCalledWithoutEvent)) {
+                return null;
+            }
+
+            if (exceptions?.length && exceptions.every(isReactStreamingRevealWithoutPlaceholder)) {
                 return null;
             }
 
