@@ -85,6 +85,74 @@ function isOneTrustLinkCalledWithoutEvent(exception: Exception) {
     return filename !== undefined && ONETRUST_BANNER_SCRIPT.test(filename);
 }
 
+/**
+ * The function that React adds to the page to move late content into its place.
+ * It is part of the HTML of the page, not of a theme script.
+ */
+const REACT_STREAMING_REVEAL_FUNCTION = '$RS';
+
+/** How Chrome, Safari and Firefox report reading `parentNode` from an element that is `null`. */
+const PARENT_NODE_OF_NULL =
+    /^(?:Cannot read properties of null \(reading 'parentNode'\)|null is not an object \(evaluating '[\w$]+\.parentNode'\)|can't access property "parentNode", [\w$]+ is null)$/;
+
+/**
+ * React sends some parts of a page later than the rest, for example the hreflang links and
+ * social tags, and moves them into a placeholder with its `$RS` function. When a hydration error
+ * makes React render the page again, the placeholders are gone, so `$RS` throws once for each
+ * late part. The visitor sees the same page either way.
+ * See Sentry issue THEMES-NEXTJS-9ZF.
+ *
+ * The stack frame is the URL of the page, so Sentry opens a new issue for every page.
+ *
+ * Only the error thrown by `$RS` itself is dropped. The same error from theme code is still reported.
+ */
+function isReactStreamingRevealWithoutPlaceholder(exception: Exception) {
+    if (exception.type !== 'TypeError' || !PARENT_NODE_OF_NULL.test(exception.value ?? '')) {
+        return false;
+    }
+
+    return findThrowingFrame(exception)?.function === REACT_STREAMING_REVEAL_FUNCTION;
+}
+
+/** How Chrome and Safari, then Firefox, report an HTML tag in a place where they expect code. */
+const HTML_TAG_IN_SCRIPT = /^(?:Unexpected token '<'|expected expression, got '<')$/;
+
+/**
+ * Some services save a copy of a newsroom page and change its HTML. Sigwatch, for example, puts
+ * a highlight `<span>` inside every `<script>` tag that Next.js writes into the page. The browser
+ * cannot read these scripts and reports one error for each of them.
+ * See Sentry issue THEMES-NEXTJS-8P8.
+ *
+ * A script that the browser cannot read never runs, so the error has no call stack. The Sentry SDK
+ * adds one frame with the URL of the file. For a script inside the page, that is the URL of the page.
+ *
+ * The same error from a script file is still reported, because it means that a theme script
+ * did not load. Other syntax errors in the page are still reported too.
+ */
+function isPageScriptWithHtmlInside(exception: Exception, event: Event) {
+    if (exception.type !== 'SyntaxError' || !HTML_TAG_IN_SCRIPT.test(exception.value ?? '')) {
+        return false;
+    }
+
+    const frames = exception.stacktrace?.frames ?? [];
+    if (frames.length !== 1) {
+        return false;
+    }
+
+    const scriptPath = pathOfUrl(frames[0].filename);
+
+    return scriptPath !== undefined && scriptPath === pathOfUrl(event.request?.url);
+}
+
+/**
+ * The path of a URL, without the query string. The Sentry SDK replaces the domain of every script
+ * URL with `app://`, so this reads `app:///some-story` and `https://example.com/some-story` the
+ * same way. Browsers do not agree on how `new URL()` reads the first form.
+ */
+function pathOfUrl(url: string | undefined) {
+    return url ? /^[a-z][a-z\d+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(url)?.[1] : undefined;
+}
+
 /** What Next.js throws when it cannot read the `Next-Router-State-Tree` header of a request. */
 const UNPARSEABLE_ROUTER_STATE = 'The router state header was sent but could not be parsed.';
 
@@ -245,6 +313,17 @@ export function buildSentryConfig(
             }
 
             if (exceptions?.length && exceptions.every(isOneTrustLinkCalledWithoutEvent)) {
+                return null;
+            }
+
+            if (exceptions?.length && exceptions.every(isReactStreamingRevealWithoutPlaceholder)) {
+                return null;
+            }
+
+            if (
+                exceptions?.length &&
+                exceptions.every((exception) => isPageScriptWithHtmlInside(exception, event))
+            ) {
                 return null;
             }
 

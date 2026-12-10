@@ -45,6 +45,15 @@ function oneTrust(version: string, colno: number): StackFrame {
 
 const EVENT_TARGET_OF_UNDEFINED = "Cannot read properties of undefined (reading 'target')";
 
+const PAGE_URL = 'app:///en/lounge-story';
+
+// An inline script in the HTML of the page. The Sentry SDK reports it with the URL of the page.
+function inlineScript(lineno: number, colno: number, name?: string): StackFrame {
+    return { filename: PAGE_URL, function: name, lineno, colno, in_app: true };
+}
+
+const PARENT_NODE_OF_NULL = "Cannot read properties of null (reading 'parentNode')";
+
 function error(message: string, frames?: StackFrame[], type = 'TypeError'): Event {
     return {
         exception: {
@@ -185,6 +194,163 @@ describe('buildSentryClientConfig', () => {
             ['the same message with another type', 'Error', EVENT_TARGET_OF_UNDEFINED],
         ])('keeps other OneTrust errors: %s', (_case, type, message) => {
             const event = error(message, [SENTRY_WRAPPER, oneTrust('202609.1.0', 100)], type);
+
+            expect(send(config, event)).toBe(event);
+        });
+    });
+
+    describe('React streaming script that finds no placeholder', () => {
+        // Frames from real events in Sentry issue THEMES-NEXTJS-9ZF.
+        const REACT_REVEAL = inlineScript(43, 147437, '$RS');
+        const REVEAL_CALL = inlineScript(43, 147764);
+
+        it('drops the error thrown by the `$RS` function of React', () => {
+            const event = error(PARENT_NODE_OF_NULL, [REVEAL_CALL, REACT_REVEAL]);
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it.each([
+            ['Safari', "null is not an object (evaluating 'a.parentNode')"],
+            ['Firefox', 'can\'t access property "parentNode", b is null'],
+        ])('drops the same error as %s reports it', (_browser, message) => {
+            const event = error(message, [REVEAL_CALL, REACT_REVEAL]);
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it('keeps the same error when theme code throws it', () => {
+            const event = error(PARENT_NODE_OF_NULL, [SENTRY_WRAPPER, THEME_CODE]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the same error when another inline script throws it', () => {
+            const event = error(PARENT_NODE_OF_NULL, [inlineScript(12, 80)]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the same error when theme code called by `$RS` throws it', () => {
+            const event = error(PARENT_NODE_OF_NULL, [REVEAL_CALL, REACT_REVEAL, THEME_CODE]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it.each([
+            [
+                'another property',
+                'TypeError',
+                "Cannot read properties of null (reading 'firstChild')",
+            ],
+            [
+                '`parentNode` of undefined',
+                'TypeError',
+                "Cannot read properties of undefined (reading 'parentNode')",
+            ],
+            ['the same message with another type', 'Error', PARENT_NODE_OF_NULL],
+        ])('keeps other errors from `$RS`: %s', (_case, type, message) => {
+            const event = error(message, [REVEAL_CALL, REACT_REVEAL], type);
+
+            expect(send(config, event)).toBe(event);
+        });
+    });
+
+    describe('page scripts with HTML inside, in a saved copy of the page', () => {
+        const HTML_TAG_IN_SCRIPT = "Unexpected token '<'";
+
+        // From real events in Sentry issue THEMES-NEXTJS-8P8: a copy of a newsroom page saved by Sigwatch.
+        const COPY_URL =
+            'https://cus-be.sigwatch.com/69315a1a3ddc155e8311e4bc/67587456410955e90c5f748d';
+        const COPY_SCRIPT: StackFrame = {
+            filename: 'app:///69315a1a3ddc155e8311e4bc/67587456410955e90c5f748d',
+            function: '?',
+            lineno: 27,
+            colno: 35059,
+            in_app: true,
+        };
+
+        function syntaxError(
+            message: string,
+            frames: StackFrame[],
+            url: string | undefined = COPY_URL,
+            type = 'SyntaxError',
+        ): Event {
+            return { ...error(message, frames, type), request: url ? { url } : undefined };
+        }
+
+        it('drops the error from a script inside the page', () => {
+            expect(send(config, syntaxError(HTML_TAG_IN_SCRIPT, [COPY_SCRIPT]))).toBeNull();
+        });
+
+        it('drops the same error as Firefox reports it', () => {
+            const event = syntaxError("expected expression, got '<'", [COPY_SCRIPT]);
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it.each([
+            ['a query string', `${COPY_URL}?utm_source=mail`],
+            ['a hash', `${COPY_URL}#top`],
+        ])('drops the error when the page URL has %s', (_name, url) => {
+            expect(send(config, syntaxError(HTML_TAG_IN_SCRIPT, [COPY_SCRIPT], url))).toBeNull();
+        });
+
+        it('drops the error on the homepage', () => {
+            const event = syntaxError(
+                HTML_TAG_IN_SCRIPT,
+                [{ ...COPY_SCRIPT, filename: 'app:///' }],
+                'https://press.example.com/',
+            );
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        // From a real event in the same Sentry issue: a theme script that did not load on news.uco.edu.
+        it('keeps the same error from a script file', () => {
+            const event = syntaxError(
+                HTML_TAG_IN_SCRIPT,
+                [
+                    {
+                        ...COPY_SCRIPT,
+                        filename: 'app:///_next/static/chunks/1184-16492a9be74efd12.js',
+                        lineno: 1,
+                        colno: 1,
+                    },
+                ],
+                'https://news.uco.edu/uco-opens-fall-2027-applications-early',
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it.each([
+            ['another token', "Unexpected token ')'"],
+            ['a script that ends too early', 'Unexpected end of input'],
+            [
+                'HTML that is read as JSON',
+                `Unexpected token '<', "<!DOCTYPE "... is not valid JSON`,
+            ],
+        ])('keeps other syntax errors in the page: %s', (_case, message) => {
+            const event = syntaxError(message, [COPY_SCRIPT]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the same message with another type', () => {
+            const event = syntaxError(HTML_TAG_IN_SCRIPT, [COPY_SCRIPT], COPY_URL, 'Error');
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the same error when it has a call stack', () => {
+            const event = syntaxError(HTML_TAG_IN_SCRIPT, [THEME_CODE, COPY_SCRIPT]);
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the same error when the event has no page URL', () => {
+            const event = syntaxError(HTML_TAG_IN_SCRIPT, [COPY_SCRIPT], '');
 
             expect(send(config, event)).toBe(event);
         });
