@@ -85,6 +85,66 @@ function isOneTrustLinkCalledWithoutEvent(exception: Exception) {
     return filename !== undefined && ONETRUST_BANNER_SCRIPT.test(filename);
 }
 
+/** How the Sentry SDK marks errors that it catches in an event listener. */
+const EVENT_LISTENER_MECHANISM = 'auto.browser.browserapierrors.addEventListener';
+
+/** Theme scripts. Next.js serves them from `/_next/`, also from another asset domain. */
+const THEME_SCRIPT = /\/_next\//;
+
+/**
+ * Crawlers use a script to click the category tabs and the vendor filter button in the OneTrust
+ * cookie settings panel. The OneTrust click handlers then throw, for example
+ * `Cannot read properties of undefined (reading 'querySelector')`. The browser marks a click from
+ * a script with `isTrusted: false`. A click from a visitor always has `isTrusted: true`.
+ * See Sentry issues THEMES-NEXTJS-9N6 and THEMES-NEXTJS-9Y3. All their events came from Chrome
+ * on Linux.
+ *
+ * The error message is not checked, because each OneTrust handler fails in a different way.
+ *
+ * Errors from real clicks and other OneTrust errors are still reported, because our OneTrust
+ * integration can cause them (for example the banner loop in DEV-24553). The theme also makes
+ * events that are not trusted: the analytics code clicks the element that the URL hash names, and
+ * the OneTrust integration sends the `OnetrustConsentModalCallback` event. So the error is still
+ * reported when the event is not a click, or when there is theme code in the stack other than
+ * the event listener wrapper of the Sentry SDK.
+ */
+function isOneTrustClickFromScript(exception: Exception, event: Event) {
+    if (exception.mechanism?.type !== EVENT_LISTENER_MECHANISM) {
+        return false;
+    }
+
+    const listenerEvent = findListenerEvent(event);
+    if (listenerEvent?.type !== 'click' || listenerEvent.isTrusted !== false) {
+        return false;
+    }
+
+    const filename = findThrowingFrame(exception)?.filename;
+    if (filename === undefined || !ONETRUST_BANNER_SCRIPT.test(filename)) {
+        return false;
+    }
+
+    // Allow one theme frame: the wrapper that the Sentry SDK puts around the OneTrust handler.
+    const themeFrames = (exception.stacktrace?.frames ?? []).filter(
+        (frame) => frame.filename !== undefined && THEME_SCRIPT.test(frame.filename),
+    );
+
+    return themeFrames.length <= 1;
+}
+
+/**
+ * Returns the event that the event listener got when it threw. The Sentry SDK puts the arguments
+ * of the listener in `extra.arguments`. In `beforeSend`, the event can be a copy, with the elements
+ * as text, or the browser event itself. `type` and `isTrusted` are the same in both.
+ */
+function findListenerEvent(event: Event): { type?: unknown; isTrusted?: unknown } | undefined {
+    const listenerArguments = event.extra?.arguments;
+    const listenerEvent: unknown = Array.isArray(listenerArguments)
+        ? listenerArguments[0]
+        : undefined;
+
+    return typeof listenerEvent === 'object' && listenerEvent !== null ? listenerEvent : undefined;
+}
+
 /**
  * The function that React adds to the page to move late content into its place.
  * It is part of the HTML of the page, not of a theme script.
@@ -313,6 +373,13 @@ export function buildSentryConfig(
             }
 
             if (exceptions?.length && exceptions.every(isOneTrustLinkCalledWithoutEvent)) {
+                return null;
+            }
+
+            if (
+                exceptions?.length &&
+                exceptions.every((exception) => isOneTrustClickFromScript(exception, event))
+            ) {
                 return null;
             }
 

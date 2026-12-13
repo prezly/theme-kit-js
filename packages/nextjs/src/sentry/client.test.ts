@@ -199,6 +199,176 @@ describe('buildSentryClientConfig', () => {
         });
     });
 
+    describe('OneTrust clicks from a script', () => {
+        // Frames and listener arguments from real events in Sentry issues THEMES-NEXTJS-9N6 and
+        // THEMES-NEXTJS-9Y3. The first frame is the crawler script that clicks. It runs as `eval`
+        // code, so its line number is not one of the 7 lines of `otBannerSdk.js`.
+        const CRAWLER_SCRIPT: StackFrame = {
+            filename: 'app:///scripttemplates/202505.2.0/otBannerSdk.js',
+            function: 'eval',
+            lineno: 370,
+            colno: 30,
+            in_app: true,
+        };
+        const CATEGORY_TAB_HANDLER: StackFrame = {
+            ...oneTrust('202505.2.0', 321758),
+            function: 'i.groupTabClick',
+        };
+        const CATEGORY_TAB =
+            '[HTMLElement: ul.ot-cat-grp > li.ot-cat-item.ot-vs-config > div.category-menu-switch-handler]';
+        const QUERY_SELECTOR_OF_UNDEFINED =
+            "Cannot read properties of undefined (reading 'querySelector')";
+        const EVENT_LISTENER_MECHANISM = 'auto.browser.browserapierrors.addEventListener';
+
+        // How the Sentry SDK copies the event that the listener got.
+        function listenerEvent(isTrusted: boolean, type = 'click', element = CATEGORY_TAB) {
+            return { currentTarget: element, isTrusted, target: element, type };
+        }
+
+        function listenerError(
+            frames: StackFrame[],
+            listenerArguments: unknown[] | undefined,
+            {
+                message = QUERY_SELECTOR_OF_UNDEFINED,
+                type = 'TypeError',
+                mechanism = EVENT_LISTENER_MECHANISM,
+            } = {},
+        ): Event {
+            return {
+                exception: {
+                    values: [
+                        {
+                            type,
+                            value: message,
+                            stacktrace: { frames },
+                            mechanism: { type: mechanism, handled: false },
+                        },
+                    ],
+                },
+                extra: listenerArguments ? { arguments: listenerArguments } : undefined,
+            };
+        }
+
+        it.each([
+            [
+                'a category tab, OneTrust 202505.2.0 (news.acer.com)',
+                CATEGORY_TAB_HANDLER,
+                CATEGORY_TAB,
+                QUERY_SELECTOR_OF_UNDEFINED,
+            ],
+            [
+                'the vendor filter button, OneTrust 202602.1.0 (newsroom.ag.be)',
+                { ...oneTrust('202602.1.0', 339446), function: 'r.toggleVendorFiltersHandler' },
+                '[HTMLElement: button#filter-btn-handler[aria-label="Pictogram voor filter Cookielijst"]]',
+                "Cannot read properties of undefined (reading 'style')",
+            ],
+        ])('drops the error from %s', (_element, handler, element, message) => {
+            const event = listenerError(
+                [CRAWLER_SCRIPT, SENTRY_WRAPPER, handler],
+                [listenerEvent(false, 'click', element)],
+                { message },
+            );
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it('drops the error when the arguments are still the browser event', () => {
+            const event = listenerError(
+                [CRAWLER_SCRIPT, SENTRY_WRAPPER, CATEGORY_TAB_HANDLER],
+                [new globalThis.Event('click')],
+            );
+
+            expect(send(config, event)).toBeNull();
+        });
+
+        it('keeps the error from a click by a visitor', () => {
+            const event = listenerError(
+                [SENTRY_WRAPPER, CATEGORY_TAB_HANDLER],
+                [listenerEvent(true)],
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it.each([
+            ['theme code', THEME_CODE],
+            [
+                'another script',
+                { filename: 'app:///gtm.js?id=GTM-ABC123', lineno: 1, colno: 9000, in_app: true },
+            ],
+        ])('keeps the error when %s throws it', (_script, frame) => {
+            const event = listenerError(
+                [CRAWLER_SCRIPT, SENTRY_WRAPPER, frame],
+                [listenerEvent(false)],
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it.each([
+            ['no listener arguments', undefined],
+            ['empty listener arguments', []],
+            ['a listener argument that is not an event', ['click']],
+        ])('keeps the error with %s', (_case, listenerArguments) => {
+            const event = listenerError(
+                [CRAWLER_SCRIPT, SENTRY_WRAPPER, CATEGORY_TAB_HANDLER],
+                listenerArguments,
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it.each([
+            ['a timer', 'auto.browser.browserapierrors.setTimeout'],
+            ['the global error handler', 'auto.browser.global_handlers.onerror'],
+        ])('keeps the error from %s', (_case, mechanism) => {
+            const event = listenerError(
+                [CRAWLER_SCRIPT, SENTRY_WRAPPER, CATEGORY_TAB_HANDLER],
+                [listenerEvent(false)],
+                { mechanism },
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        // Our OneTrust integration calls OneTrust in a listener of its own event, which is not
+        // trusted either. This is where the banner loop of DEV-24553 happened.
+        it('keeps the error from the event of our OneTrust integration', () => {
+            const event = listenerError(
+                [
+                    oneTrust('202505.2.0', 1000),
+                    inlineScript(12, 80),
+                    SENTRY_WRAPPER,
+                    THEME_CODE,
+                    oneTrust('202505.2.0', 2000),
+                ],
+                [listenerEvent(false, 'OnetrustConsentModalCallback', '[HTMLElement: body]')],
+                { message: 'Maximum call stack size exceeded.', type: 'RangeError' },
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        it('keeps the error from another event that a script makes', () => {
+            const event = listenerError(
+                [CRAWLER_SCRIPT, SENTRY_WRAPPER, CATEGORY_TAB_HANDLER],
+                [listenerEvent(false, 'keydown')],
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+
+        // The analytics code clicks the element that the URL hash names, for campaign links.
+        it('keeps the error when theme code makes the click', () => {
+            const event = listenerError(
+                [THEME_CODE, SENTRY_WRAPPER, CATEGORY_TAB_HANDLER],
+                [listenerEvent(false)],
+            );
+
+            expect(send(config, event)).toBe(event);
+        });
+    });
+
     describe('React streaming script that finds no placeholder', () => {
         // Frames from real events in Sentry issue THEMES-NEXTJS-9ZF.
         const REACT_REVEAL = inlineScript(43, 147437, '$RS');
