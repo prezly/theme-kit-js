@@ -94,7 +94,7 @@
         }
     },
     "dependencies": {
-        "@noble/hashes": "1.8.0",
+        "@noble/hashes": "1.8.2",
         "@prezly/theme-kit-core": "workspace:^",
         "@prezly/theme-kit-intl": "workspace:^",
         "@prezly/theme-kit-react": "workspace:^",
