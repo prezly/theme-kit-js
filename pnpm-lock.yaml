@@ -46,8 +46,8 @@ importers:
         specifier: 1.0.1
         version: 1.0.1(@biomejs/biome@2.2.4)
       '@prezly/sdk':
-        specifier: 26.18.0
-        version: 26.18.0
+        specifier: 26.18.1
+        version: 26.18.1
       '@types/jest':
         specifier: 29.5.14
         version: 29.5.14
@@ -1561,6 +1561,10 @@ packages:
 
   '@prezly/sdk@26.18.0':
     resolution: {integrity: sha512-yltlw+FrS8tzaYgF9X2lbFS65SxEzj3ZMQQyXBspGF8CwfGkPaDlLtIqbL1YaxhGDVjus3HynRqyVfH4RYPjLw==}
+    engines: {node: '>=22'}
+
+  '@prezly/sdk@26.18.1':
+    resolution: {integrity: sha512-rKza7wBbw3NKVwDlwAvcaOLkk+o0Ke/YDpyu1X4C8DXca9vldx0Dr4RwpyHeJCqHMi3IXZ5KLuMFAxJGtrK1ug==}
     engines: {node: '>=22'}
 
   '@prezly/uploadcare-widget@3.16.1':
@@ -6521,6 +6525,11 @@ snapshots:
   '@prezly/progress-promise@2.0.1': {}
 
   '@prezly/sdk@26.18.0':
+    dependencies:
+      '@prezly/progress-promise': 2.0.1
+      '@prezly/uploads': 0.3.2
+
+  '@prezly/sdk@26.18.1':
     dependencies:
       '@prezly/progress-promise': 2.0.1
       '@prezly/uploads': 0.3.2
