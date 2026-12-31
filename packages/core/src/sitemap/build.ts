@@ -23,7 +23,10 @@ export async function build(
 }
 
 function toAbsoluteUrl(url: string, baseUrl: string): string {
-    if (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('//')) {
+    if (url.startsWith('//')) {
+        return new URL(url, baseUrl).href;
+    }
+    if (url.startsWith('https://') || url.startsWith('http://')) {
         return url;
     }
     return `${baseUrl}${url}`;

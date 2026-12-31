@@ -23,12 +23,24 @@ describe('build', () => {
         ]);
     });
 
-    it.each(['https://other.com/fr', 'http://other.com/fr', '//other.com/fr'])(
-        'keeps %s, which already has a host',
+    it.each(['https://other.com/fr', 'http://other.com/fr'])(
+        'preserves the absolute URL %s',
         async (url) => {
             const entry = { url, alternate: [{ lang: 'fr' as const, url }] };
 
             expect(await build([entry], { baseUrl: 'https://example.com' })).toEqual([entry]);
         },
     );
+
+    it.each(['http', 'https'])('inherits %s for protocol-relative URLs', async (scheme) => {
+        const url = '//other.com/fr';
+        const entry = { url, alternate: [{ lang: 'fr' as const, url }] };
+
+        expect(await build([entry], { baseUrl: `${scheme}://example.com` })).toEqual([
+            {
+                url: `${scheme}://other.com/fr`,
+                alternate: [{ lang: 'fr', url: `${scheme}://other.com/fr` }],
+            },
+        ]);
+    });
 });
