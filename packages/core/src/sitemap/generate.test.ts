@@ -1,7 +1,8 @@
-import type { Category, Newsroom } from '@prezly/sdk';
+import { Story } from '@prezly/sdk';
+import type { Category, Newsroom, StoryRef } from '@prezly/sdk';
 import type { Locale } from '@prezly/theme-kit-intl';
 
-import { generate } from './generate';
+import { type AsyncResolvableContext, generate } from './generate';
 import { stringify } from './stringify';
 
 function category(japaneseStories: number): Category {
@@ -51,19 +52,23 @@ function sitemap(value: Category, locales: Locale.Code[] = ['en', 'fr', 'ja_JP']
 describe('category sitemap entries', () => {
     it('omits empty translations from both URL entries and alternate links', async () => {
         const result = await sitemap(category(0));
+        const alternate = [
+            { lang: 'en', url: 'https://example.com/en/category/contacts' },
+            { lang: 'fr', url: 'https://example.com/fr/category/contacter' },
+        ];
 
         expect(result).toEqual([
             {
                 url: 'https://example.com/en/category/contacts',
                 priority: 0.8,
                 changeFrequency: 'weekly',
-                alternate: [{ lang: 'fr', url: 'https://example.com/fr/category/contacter' }],
+                alternate,
             },
             {
                 url: 'https://example.com/fr/category/contacter',
                 priority: 0.8,
                 changeFrequency: 'weekly',
-                alternate: [{ lang: 'en', url: 'https://example.com/en/category/contacts' }],
+                alternate,
             },
         ]);
         expect(stringify(result)).not.toContain('/ja_JP/category/');
@@ -96,5 +101,130 @@ describe('category sitemap entries', () => {
 
     it('omits a category when every enabled translation is empty', async () => {
         expect(await sitemap(category(0), ['ja_JP'])).toEqual([]);
+    });
+});
+
+describe('language links', () => {
+    /** Generates a sitemap and returns the language links of every page in it. */
+    async function languageLinks(context: Partial<AsyncResolvableContext>) {
+        const result = await generate(
+            {
+                locales: ['en', 'fr'],
+                newsroom: { public_galleries_number: 0 } as Newsroom,
+                categories: [],
+                stories: [],
+                generateUrl(route: string, params: { localeCode: string; slug?: string }) {
+                    return ['', params.localeCode, route, params.slug].filter(isDefined).join('/');
+                },
+                ...context,
+            },
+            { baseUrl: 'https://example.com' },
+        );
+        return Object.fromEntries(result.map(({ url, alternate }) => [url, alternate]));
+    }
+
+    function isDefined(value: string | undefined) {
+        return value !== undefined;
+    }
+
+    function translatedCategory(slugs: Record<string, string>) {
+        const i18n = Object.entries(slugs).map(([code, slug]) => [
+            code,
+            { locale: { code }, name: slug, slug, public_stories_number: 1 },
+        ]);
+        return { i18n: Object.fromEntries(i18n) } as Category;
+    }
+
+    function translation(code: string, slug: string, status = Story.Status.PUBLISHED) {
+        const visibility = Story.Visibility.PUBLIC;
+        return { culture: { code }, slug, status, visibility } as StoryRef;
+    }
+
+    function story(ref: StoryRef, translations: StoryRef[] = []) {
+        return { ...ref, translations } as Story;
+    }
+
+    it('lists every version of a page on each of them, itself included', async () => {
+        const home = [
+            { lang: 'en', url: 'https://example.com/en/index' },
+            { lang: 'fr', url: 'https://example.com/fr/index' },
+        ];
+        const media = [
+            { lang: 'en', url: 'https://example.com/en/media' },
+            { lang: 'fr', url: 'https://example.com/fr/media' },
+        ];
+
+        expect(
+            await languageLinks({ newsroom: { public_galleries_number: 1 } as Newsroom }),
+        ).toEqual({
+            'https://example.com/en/index': home,
+            'https://example.com/fr/index': home,
+            'https://example.com/en/media': media,
+            'https://example.com/fr/media': media,
+        });
+    });
+
+    it('links a category to its own translations, not to other categories', async () => {
+        const food = [
+            { lang: 'en', url: 'https://example.com/en/category/food' },
+            { lang: 'fr', url: 'https://example.com/fr/category/cuisine' },
+        ];
+        const sports = [
+            { lang: 'en', url: 'https://example.com/en/category/sports' },
+            { lang: 'fr', url: 'https://example.com/fr/category/sport' },
+        ];
+
+        expect(
+            await languageLinks({
+                categories: [
+                    translatedCategory({ en: 'food', fr: 'cuisine' }),
+                    translatedCategory({ en: 'sports', fr: 'sport' }),
+                    translatedCategory({ en: 'games' }),
+                ],
+            }),
+        ).toMatchObject({
+            'https://example.com/en/category/food': food,
+            'https://example.com/fr/category/cuisine': food,
+            'https://example.com/en/category/sports': sports,
+            'https://example.com/fr/category/sport': sports,
+            'https://example.com/en/category/games': [],
+        });
+    });
+
+    it('links a story to its own translations, not to other stories', async () => {
+        const english = translation('en', 'hello');
+        const french = translation('fr', 'bonjour');
+
+        expect(
+            await languageLinks({
+                stories: [
+                    story(english, [french]),
+                    story(french, [english]),
+                    story(translation('en', 'goodbye')),
+                ],
+            }),
+        ).toMatchObject({
+            'https://example.com/en/story/hello': [
+                { lang: 'en', url: 'https://example.com/en/story/hello' },
+                { lang: 'fr', url: 'https://example.com/fr/story/bonjour' },
+            ],
+            'https://example.com/fr/story/bonjour': [
+                { lang: 'fr', url: 'https://example.com/fr/story/bonjour' },
+                { lang: 'en', url: 'https://example.com/en/story/hello' },
+            ],
+            'https://example.com/en/story/goodbye': [],
+        });
+    });
+
+    it('leaves out story translations that visitors cannot open', async () => {
+        const draft = translation('fr', 'brouillon', Story.Status.DRAFT);
+        const disabledLanguage = translation('de', 'hallo');
+
+        expect(
+            await languageLinks({
+                locales: ['en', 'fr'],
+                stories: [story(translation('en', 'hello'), [draft, disabledLanguage])],
+            }),
+        ).toMatchObject({ 'https://example.com/en/story/hello': [] });
     });
 });

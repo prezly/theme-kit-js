@@ -12,14 +12,19 @@ export async function build(
         ? Promise.all(entries)
         : Promise.resolve(entries));
 
-    return resolved.flat().map((entry) => {
-        if (
-            entry.url.startsWith('https://') ||
-            entry.url.startsWith('http://') ||
-            entry.url.startsWith('//')
-        ) {
-            return entry;
-        }
-        return { ...entry, url: `${baseUrl}${entry.url}` };
-    });
+    return resolved.flat().map((entry) => ({
+        ...entry,
+        url: toAbsoluteUrl(entry.url, baseUrl),
+        alternate: entry.alternate?.map((link) => ({
+            ...link,
+            url: toAbsoluteUrl(link.url, baseUrl),
+        })),
+    }));
+}
+
+function toAbsoluteUrl(url: string, baseUrl: string): string {
+    if (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('//')) {
+        return url;
+    }
+    return `${baseUrl}${url}`;
 }
