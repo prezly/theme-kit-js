@@ -4,9 +4,11 @@ import { Locale } from '@prezly/theme-kit-intl';
 
 import { categoryPath } from '../content-delivery';
 import { AsyncResolvable } from '../resolvable';
+import { getPublicTranslations } from '../stories';
 
 import { build } from './build';
 import type {
+    AlternateLink,
     AppUrlGenerator,
     ChangeFrequency,
     ChangeFrequencyFn,
@@ -102,21 +104,27 @@ async function generateStoriesEntries(
 ) {
     const { locales, stories, generateUrl } = context;
 
-    const entries = stories
+    return stories
         .filter((story) => locales.includes(story.culture.code))
         .map((story) => {
             const params = { ...story, localeCode: story.culture.code };
+            const versions = [story, ...getPublicTranslations(story)]
+                .filter(({ culture }) => locales.includes(culture.code))
+                .map((version) => ({
+                    locale: version.culture.code,
+                    url: generateUrl('story', { ...version, localeCode: version.culture.code }),
+                }))
+                .filter(isNonEmptyUrl);
+
             return {
-                locale: story.culture.code,
                 url: generateUrl('story', params),
                 priority: priority('story', params),
                 changeFrequency: changeFrequency('story', params),
                 lastModified: lastModified('story', params),
+                alternate: alternateLinks(versions),
             };
         })
         .filter(isNonEmptyUrl);
-
-    return withAlternateLinks(entries);
 }
 
 async function generateCategoriesEntries(
@@ -129,34 +137,33 @@ async function generateCategoriesEntries(
 ) {
     const { locales, categories, generateUrl } = context;
 
-    const entries = categories
-        .flatMap((category) =>
-            Category.translations(category)
-                .filter(
-                    ({ locale, public_stories_number }) =>
-                        locales.includes(locale) && public_stories_number !== 0,
-                )
-                .map((translation) => {
-                    // `path` for routes with nested category URLs (`/category/*path`),
-                    // `slug` for routes with one segment (`/category/:slug`).
-                    const params = {
-                        ...translation,
-                        path: categoryPath(translation),
-                        localeCode: translation.locale,
-                    };
+    return categories.flatMap((category) => {
+        const entries = Category.translations(category)
+            .filter(
+                ({ locale, public_stories_number }) =>
+                    locales.includes(locale) && public_stories_number !== 0,
+            )
+            .map((translation) => {
+                // `path` for routes with nested category URLs (`/category/*path`),
+                // `slug` for routes with one segment (`/category/:slug`).
+                const params = {
+                    ...translation,
+                    path: categoryPath(translation),
+                    localeCode: translation.locale,
+                };
 
-                    return {
-                        locale: translation.locale,
-                        url: generateUrl('category', params),
-                        priority: priority('category', params),
-                        changeFrequency: changeFrequency('category', params),
-                        lastModified: lastModified('category', params),
-                    };
-                }),
-        )
-        .filter(isNonEmptyUrl);
+                return {
+                    locale: translation.locale,
+                    url: generateUrl('category', params),
+                    priority: priority('category', params),
+                    changeFrequency: changeFrequency('category', params),
+                    lastModified: lastModified('category', params),
+                };
+            })
+            .filter(isNonEmptyUrl);
 
-    return withAlternateLinks(entries);
+        return withAlternateLinks(entries);
+    });
 }
 
 async function generateMediaEntries(
@@ -205,18 +212,24 @@ export function guessLastModified(
     return undefined;
 }
 
+/**
+ * Links the given entries to each other. They have to be versions of one page in different languages.
+ */
 export function withAlternateLinks(entries: SitemapFileEntryWithLocale[]): SitemapFileEntry[] {
-    return entries.map(
-        ({ locale, ...entry }): SitemapFileEntry => ({
-            ...entry,
-            alternate: entries
-                .filter((alt) => alt.locale !== locale)
-                .map((alt) => ({
-                    url: alt.url,
-                    lang: Locale.from(alt.locale).isoCode,
-                })),
-        }),
-    );
+    const alternate = alternateLinks(entries);
+
+    return entries.map(({ locale, ...entry }): SitemapFileEntry => ({ ...entry, alternate }));
+}
+
+/**
+ * Google wants every version of a page to list all of its versions, itself included.
+ *
+ * @see https://developers.google.com/search/docs/specialty/international/localized-versions
+ */
+function alternateLinks(versions: { locale: Locale.Code; url: string }[]): AlternateLink[] {
+    if (versions.length === 1) return [];
+
+    return versions.map(({ locale, url }) => ({ url, lang: Locale.from(locale).isoCode }));
 }
 
 export function isNonEmptyUrl<T extends { url?: string | undefined }>(
