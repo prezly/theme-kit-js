@@ -191,6 +191,39 @@ describe('language links', () => {
         });
     });
 
+    it('serializes reciprocal, fully qualified category links across domains', async () => {
+        const entries = await generate(
+            {
+                locales: ['en', 'fr'],
+                newsroom: { public_galleries_number: 0 } as Newsroom,
+                stories: [],
+                categories: [
+                    translatedCategory({ en: 'studies', fr: 'etudes' }),
+                    translatedCategory({ fr: 'produits' }),
+                ],
+                generateUrl(route, params) {
+                    if (route !== 'category' || !('slug' in params)) return undefined;
+                    const host = params.localeCode === 'fr' ? '//fr.example.com' : '';
+                    return `${host}/category/${params.slug}`;
+                },
+            },
+            { baseUrl: 'https://example.com' },
+        );
+
+        const xml = stringify(entries);
+        expect(xml).toContain('xmlns:xhtml="http://www.w3.org/1999/xhtml"');
+        const en = 'https://example.com/category/studies';
+        const fr = 'https://fr.example.com/category/etudes';
+        const pages = xml.match(/<url>.*?<\/url>/gs) ?? [];
+        expect(xml).toContain('<loc>https://fr.example.com/category/produits</loc>');
+        expect(xml.match(/<xhtml:link/g)).toHaveLength(4);
+        for (const url of [en, fr]) {
+            const page = pages.find((item) => item.includes(`<loc>${url}</loc>`));
+            expect(page).toContain(`hreflang="en" href="${en}"`);
+            expect(page).toContain(`hreflang="fr" href="${fr}"`);
+        }
+    });
+
     it('links a story to its own translations, not to other stories', async () => {
         const english = translation('en', 'hello');
         const french = translation('fr', 'bonjour');
